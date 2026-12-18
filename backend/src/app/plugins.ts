@@ -7,9 +7,12 @@ import multipart from '@fastify/multipart';
 import swagger from '@fastify/swagger';
 import swaggerUi from '@fastify/swagger-ui';
 import { appConfig, MAX_UPLOAD_SIZE } from '../lib/config.js';
+import { AppError } from '../lib/errors.js';
 import { ACCESS_COOKIE, baseCookieOptions, getClientIp } from '../lib/middleware.js';
 import { OAUTH_STATE_COOKIE } from '../lib/oauth.js';
 import { captureException } from '../lib/sentry.js';
+
+const CORS_ORIGIN_DENIED = 'CORS_ORIGIN_DENIED';
 
 export async function registerPlugins(fastify: FastifyInstance): Promise<void> {
   await fastify.register(swagger, {
@@ -184,7 +187,7 @@ export async function registerPlugins(fastify: FastifyInstance): Promise<void> {
       if (allowedOrigins.includes(origin)) {
         callback(null, true);
       } else {
-        callback(new Error('Not allowed by CORS'), false);
+        callback(new AppError(403, 'Not allowed by CORS', CORS_ORIGIN_DENIED), false);
       }
     },
     credentials: true,
@@ -216,8 +219,14 @@ export async function registerPlugins(fastify: FastifyInstance): Promise<void> {
   fastify.decorate('requireSuperAdmin', requireSuperAdmin);
 
   fastify.setErrorHandler(async (error, request, reply) => {
-    const { AppError } = await import('../lib/errors.js');
-    const { handleRouteError } = await import('../lib/validation-handler.js');
+    if (error instanceof AppError && error.code === CORS_ORIGIN_DENIED) {
+      request.log.info({ origin: request.headers.origin }, 'CORS origin denied');
+      return reply.code(error.statusCode).send({
+        success: false,
+        error: error.message,
+        code: error.code,
+      });
+    }
 
     if (
       request.method === 'GET' &&
@@ -237,6 +246,7 @@ export async function registerPlugins(fastify: FastifyInstance): Promise<void> {
     }
 
     if (error instanceof AppError) {
+      const { handleRouteError } = await import('../lib/validation-handler.js');
       return handleRouteError(error, request, reply, 'Global handler');
     }
 
